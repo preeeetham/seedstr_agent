@@ -93,8 +93,8 @@ export function getConfig(): AgentConfig {
 export function validateConfig(config: AgentConfig): string[] {
   const errors: string[] = [];
 
-  if (!config.openrouterApiKey) {
-    errors.push("OPENROUTER_API_KEY is required");
+  if (!config.openrouterApiKey && !process.env.GEMINI_API_KEY) {
+    errors.push("GEMINI_API_KEY or OPENROUTER_API_KEY is required");
   }
 
   if (!config.walletAddress) {

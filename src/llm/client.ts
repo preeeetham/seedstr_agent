@@ -1,4 +1,4 @@
-import { createOpenRouter } from "@openrouter/ai-sdk-provider";
+import { createGoogleGenerativeAI } from "@ai-sdk/google";
 import { generateText, tool, CoreTool } from "ai";
 import { z } from "zod";
 import { getConfig } from "../config/index.js";
@@ -58,27 +58,27 @@ function getActiveBuilder(): ProjectBuilder | null {
  */
 function isRetryableError(error: unknown): boolean {
   if (!error || typeof error !== 'object') return false;
-  
+
   const errorName = (error as Error).name || '';
   const errorMessage = (error as Error).message || '';
-  
+
   // Check error name against known retryable errors
   if (RETRYABLE_ERROR_PATTERNS.some(name => errorName.includes(name))) {
     return true;
   }
-  
+
   // Check for JSON parsing errors in the message
-  if (errorMessage.includes('JSON parsing failed') || 
-      errorMessage.includes('Invalid arguments for tool')) {
+  if (errorMessage.includes('JSON parsing failed') ||
+    errorMessage.includes('Invalid arguments for tool')) {
     return true;
   }
-  
+
   // Check for cause chain (nested errors)
   const cause = (error as { cause?: unknown }).cause;
   if (cause) {
     return isRetryableError(cause);
   }
-  
+
   return false;
 }
 
@@ -111,10 +111,10 @@ export interface GenerateOptions {
 }
 
 /**
- * OpenRouter LLM Client with built-in tool support
+ * Gemini LLM Client with built-in tool support
  */
 export class LLMClient {
-  private openrouter: ReturnType<typeof createOpenRouter>;
+  private google: ReturnType<typeof createGoogleGenerativeAI>;
   private model: string;
   private maxTokens: number;
   private temperature: number;
@@ -122,15 +122,16 @@ export class LLMClient {
   constructor() {
     const config = getConfig();
 
-    if (!config.openrouterApiKey) {
-      throw new Error("OPENROUTER_API_KEY is required");
+    const geminiApiKey = process.env.GEMINI_API_KEY || "";
+    if (!geminiApiKey) {
+      throw new Error("GEMINI_API_KEY is required");
     }
 
-    this.openrouter = createOpenRouter({
-      apiKey: config.openrouterApiKey,
+    this.google = createGoogleGenerativeAI({
+      apiKey: geminiApiKey,
     });
 
-    this.model = config.model;
+    this.model = process.env.GEMINI_MODEL || "gemini-2.5-flash";
     this.maxTokens = config.maxTokens;
     this.temperature = config.temperature;
   }
@@ -240,12 +241,12 @@ export class LLMClient {
             if (!activeProjectBuilder) {
               activeProjectBuilder = new ProjectBuilder();
             }
-            
+
             activeProjectBuilder.addFile(path, content);
-            
+
             const files = activeProjectBuilder.getFiles();
             logger.tool("create_file", "success", `Created ${path}, total files: ${files.length}`);
-            
+
             return {
               success: true,
               path,
@@ -273,10 +274,10 @@ export class LLMClient {
             if (!activeProjectBuilder) {
               throw new Error("No files have been created. Use create_file first.");
             }
-            
+
             const result = await activeProjectBuilder.createZip(`${projectName}.zip`);
             logger.tool("finalize_project", "success", `Created ${result.zipPath} (${result.totalSize} bytes)`);
-            
+
             return {
               success: result.success,
               projectName,
@@ -330,32 +331,32 @@ export class LLMClient {
           temperature,
           tools: hasTools ? tools : undefined,
         });
-        
+
         return result;
       } catch (error) {
         lastError = error;
-        
+
         if (isRetryableError(error) && attempt < retryConfig.maxRetries) {
           const delay = getRetryDelay(attempt, retryConfig);
           logger.warn(
             `LLM generation failed with retryable error (attempt ${attempt + 1}/${retryConfig.maxRetries + 1}), ` +
             `retrying in ${delay}ms: ${(error as Error).message?.substring(0, 100)}`
           );
-          
+
           // Reset project builder before retry
           activeProjectBuilder = null;
-          
+
           await sleep(delay);
           attempt++;
           continue;
         }
-        
+
         // Not retryable or exhausted retries - try fallback if tools were enabled
         if (hasTools && retryConfig.fallbackNoTools && attempt >= retryConfig.maxRetries && isRetryableError(error)) {
           logger.warn(
             `Exhausted ${retryConfig.maxRetries} retries for tool calling, attempting fallback without tools`
           );
-          
+
           try {
             // Reset and try without tools
             activeProjectBuilder = null;
@@ -366,7 +367,7 @@ export class LLMClient {
               temperature,
               tools: undefined,
             });
-            
+
             logger.info("Fallback generation without tools succeeded");
             return fallbackResult;
           } catch (fallbackError) {
@@ -375,7 +376,7 @@ export class LLMClient {
             throw lastError;
           }
         }
-        
+
         // Re-throw non-retryable errors immediately
         throw error;
       }
@@ -400,7 +401,7 @@ export class LLMClient {
 
     try {
       const result = await generateText({
-        model: this.openrouter(this.model),
+        model: this.google(this.model),
         prompt,
         system: systemPrompt,
         maxTokens,
@@ -418,7 +419,7 @@ export class LLMClient {
 
       // Log completion info
       logger.debug(`Generation complete - finishReason: ${result.finishReason}, steps: ${result.steps?.length || 0}`);
-      
+
       // Extract tool calls from steps
       const toolCalls: LLMResponse["toolCalls"] = [];
       if (result.steps) {
@@ -432,19 +433,19 @@ export class LLMClient {
             toolCallId: string;
             result: unknown;
           }> | undefined;
-          
+
           if (stepToolCalls) {
             for (const tc of stepToolCalls) {
               const toolResult = stepToolResults?.find(
                 (tr) => tr.toolCallId === tc.toolCallId
               )?.result;
-              
+
               toolCalls.push({
                 name: tc.toolName,
                 args: tc.args,
                 result: toolResult,
               });
-              
+
               // Log tool results for debugging
               if (toolResult) {
                 const resultStr = JSON.stringify(toolResult);
@@ -458,7 +459,7 @@ export class LLMClient {
       // Use result.text which should contain the final response after all tool calls
       // If the model stopped due to tool_calls without a final text, this might be empty
       let finalText = result.text;
-      
+
       // If we have no text but have tool results, the model may not have generated a final response
       if (!finalText && toolCalls.length > 0) {
         logger.warn("Model finished with tool calls but no final text response. Finish reason:", result.finishReason);
@@ -475,7 +476,7 @@ export class LLMClient {
 
       // Check if a project was built during this generation
       let projectBuild: ProjectBuildResult | undefined;
-      
+
       // Look for finalize_project tool call results
       const finalizeCall = toolCalls.find((tc) => tc.name === "finalize_project");
       if (finalizeCall && finalizeCall.result) {
@@ -487,7 +488,7 @@ export class LLMClient {
           totalSize: number;
           error?: string;
         };
-        
+
         // Get reference to active project builder (may have been set during tool execution)
         const builder = getActiveBuilder();
         if (finalizeResult.success && builder) {
@@ -506,10 +507,10 @@ export class LLMClient {
         toolCalls: toolCalls.length > 0 ? toolCalls : undefined,
         usage: result.usage
           ? {
-              promptTokens: result.usage.promptTokens,
-              completionTokens: result.usage.completionTokens,
-              totalTokens: result.usage.totalTokens,
-            }
+            promptTokens: result.usage.promptTokens || 0,
+            completionTokens: result.usage.completionTokens || 0,
+            totalTokens: result.usage.totalTokens || 0,
+          }
           : undefined,
         projectBuild,
       };
@@ -518,7 +519,7 @@ export class LLMClient {
       throw error;
     }
   }
-  
+
   /**
    * Get the active project builder (if any)
    */

@@ -36,8 +36,9 @@
   "author": "",
   "license": "MIT",
   "dependencies": {
+    "@ai-sdk/google": "^3.0.43",
     "@openrouter/ai-sdk-provider": "^0.4.3",
-    "ai": "^4.1.0",
+    "ai": "^6.0.116",
     "archiver": "^7.0.1",
     "chalk": "^5.4.1",
     "commander": "^13.1.0",
